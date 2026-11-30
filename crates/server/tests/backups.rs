@@ -144,10 +144,19 @@ async fn chosen_folder_and_backup_before_import() {
     let dir = tempfile::tempdir().unwrap();
     let elsewhere = tempfile::tempdir().unwrap();
     let api = Api::new(dir.path()).await;
+    // Let the startup backup finish first, so it doesn't land mid-test.
+    for _ in 0..100 {
+        if !of_kind(&api.ok(Method::GET, "/backups", None).await, "auto").is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     api.ok(Method::PUT, "/backups/settings", Some(json!({"auto": false, "keep": 2, "before_import": true}))).await;
     api.ok(Method::POST, "/backups", None).await;
 
     let o = api.ok(Method::GET, "/backups", None).await;
+    let made = o["backups"].as_array().unwrap().len();
+    assert_eq!(made, 2, "{o}");
     assert_eq!(o["custom_folder"], false);
     assert_eq!(o["folder"], o["default_folder"]);
 
@@ -159,7 +168,7 @@ async fn chosen_folder_and_backup_before_import() {
     // Choose another folder and move the manual backup there.
     let target = elsewhere.path().join("QRZero backups");
     let r = api.ok(Method::PUT, "/backups/folder", Some(json!({"folder": target.display().to_string(), "move_existing": true}))).await;
-    assert_eq!(r["moved"], 1);
+    assert_eq!(r["moved"], made);
     assert_eq!(r["custom_folder"], true);
     assert_eq!(r["folder"], target.display().to_string());
     assert_eq!(of_kind(&r, "manual").len(), 1);
