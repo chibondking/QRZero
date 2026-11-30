@@ -76,7 +76,7 @@ async fn backup_download_and_restore_on_restart() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(of_kind(&overview, "auto").len(), 1, "{overview}");
-    assert_eq!(overview["settings"], json!({"auto": true, "keep": 10}));
+    assert_eq!(overview["settings"], json!({"auto": true, "keep": 10, "before_import": true}));
     assert!(overview["folder"].as_str().unwrap().ends_with("backups"));
     assert!(overview["pending"].is_null());
 
@@ -117,8 +117,8 @@ async fn backup_download_and_restore_on_restart() {
     assert_eq!(api.ok(Method::GET, "/backups", None).await["pending"]["source"], "my backup.db");
     assert_eq!(api.qso_count().await, 2);
 
-    let o = api.ok(Method::PUT, "/backups/settings", Some(json!({"auto": false, "keep": 3}))).await;
-    assert_eq!(o["settings"], json!({"auto": false, "keep": 3}));
+    let o = api.ok(Method::PUT, "/backups/settings", Some(json!({"auto": false, "keep": 3, "before_import": false}))).await;
+    assert_eq!(o["settings"], json!({"auto": false, "keep": 3, "before_import": false}));
 
     // Delete a backup.
     let auto = of_kind(&o, "auto")[0].clone();
@@ -136,5 +136,61 @@ async fn backup_download_and_restore_on_restart() {
     assert_eq!(of_kind(&o, "before_restore").len(), 1);
     assert_eq!(api.qso_count().await, 1);
     // Settings come from the restored log (the backup was made before they changed).
-    assert_eq!(o["settings"], json!({"auto": true, "keep": 10}));
+    assert_eq!(o["settings"], json!({"auto": true, "keep": 10, "before_import": true}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn chosen_folder_and_backup_before_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let api = Api::new(dir.path()).await;
+    // Let the startup backup finish first, so it doesn't land mid-test.
+    for _ in 0..100 {
+        if !of_kind(&api.ok(Method::GET, "/backups", None).await, "auto").is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    api.ok(Method::PUT, "/backups/settings", Some(json!({"auto": false, "keep": 2, "before_import": true}))).await;
+    api.ok(Method::POST, "/backups", None).await;
+
+    let o = api.ok(Method::GET, "/backups", None).await;
+    let made = o["backups"].as_array().unwrap().len();
+    assert_eq!(made, 2, "{o}");
+    assert_eq!(o["custom_folder"], false);
+    assert_eq!(o["folder"], o["default_folder"]);
+
+    // A relative path, or the data folder itself, is refused.
+    assert_eq!(api.call(Method::PUT, "/backups/folder", Some(json!({"folder": "backups2"}))).await.0, 400);
+    let data = dir.path().display().to_string();
+    assert_eq!(api.call(Method::PUT, "/backups/folder", Some(json!({"folder": data}))).await.0, 400);
+
+    // Choose another folder and move the manual backup there.
+    let target = elsewhere.path().join("QRZero backups");
+    let r = api.ok(Method::PUT, "/backups/folder", Some(json!({"folder": target.display().to_string(), "move_existing": true}))).await;
+    assert_eq!(r["moved"], made);
+    assert_eq!(r["custom_folder"], true);
+    assert_eq!(r["folder"], target.display().to_string());
+    assert_eq!(of_kind(&r, "manual").len(), 1);
+
+    // Importing with backup makes a "before import" backup there; only the newest `keep` stay.
+    let adif = "<EOH><CALL:4>W1AW<QSO_DATE:8>20240101<TIME_ON:4>1200<BAND:3>20m<MODE:2>CW<EOR>";
+    for _ in 0..3 {
+        let resp = api.req(Method::POST, "/logs/1/import?backup=true&skip_duplicates=false").body(adif).send().await.unwrap();
+        assert_eq!(resp.status(), 200);
+        let report: Value = resp.json().await.unwrap();
+        assert!(report["messages"][0].as_str().unwrap().contains("before-import"), "{report}");
+    }
+    let o = api.ok(Method::GET, "/backups", None).await;
+    assert_eq!(of_kind(&o, "before_import").len(), 2, "{o}");
+    assert!(target.join(&of_kind(&o, "before_import")[0]).is_file());
+    // Without the option, no backup.
+    let resp = api.req(Method::POST, "/logs/1/import?skip_duplicates=false").body(adif).send().await.unwrap();
+    assert_eq!(resp.status(), 200);
+    assert_eq!(of_kind(&api.ok(Method::GET, "/backups", None).await, "before_import").len(), 2);
+
+    // Back to the default folder without moving.
+    let r = api.ok(Method::PUT, "/backups/folder", Some(json!({"folder": ""}))).await;
+    assert_eq!(r["custom_folder"], false);
+    assert!(r["backups"].as_array().unwrap().is_empty(), "{r}");
 }

@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../api";
+import { backups } from "../backups";
 import type { ImportReport, Location } from "../types";
 import Modal from "./Modal";
 
@@ -17,9 +18,15 @@ export default function ImportDialog({ logId, locations, defaultLocationId, onCl
   const [apply, setApply] = useState("fill");
   const [skipDupes, setSkipDupes] = useState(true);
   const [addCalls, setAddCalls] = useState(true);
+  const [backupFirst, setBackupFirst] = useState(true);
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<ImportReport | null>(null);
   const [error, setError] = useState("");
+
+  // Start the "back up first" box from the Backups setting.
+  useEffect(() => {
+    backups.overview().then((o) => setBackupFirst(o.settings.before_import), () => {});
+  }, []);
 
   const run = async () => {
     if (!file) return;
@@ -30,6 +37,7 @@ export default function ImportDialog({ logId, locations, defaultLocationId, onCl
         apply_location: apply,
         skip_duplicates: String(skipDupes),
         add_station_callsigns: String(addCalls),
+        backup: String(backupFirst),
       };
       if (locationId) opts.location_id = locationId;
       const r = await api.importAdif(logId, file, opts);
@@ -80,10 +88,11 @@ export default function ImportDialog({ logId, locations, defaultLocationId, onCl
           )}
           <label className="check"><input type="checkbox" checked={skipDupes} onChange={(e) => setSkipDupes(e.target.checked)} /> Skip duplicates (same call, band and mode within a minute)</label>
           <label className="check"><input type="checkbox" checked={addCalls} onChange={(e) => setAddCalls(e.target.checked)} /> Add new station callsigns found in the file</label>
+          <label className="check"><input type="checkbox" checked={backupFirst} onChange={(e) => setBackupFirst(e.target.checked)} /> Back up the log first</label>
           {error && <p className="err">{error}</p>}
           <div className="buttons">
             <button onClick={onClose}>Cancel</button>
-            <button className="primary" disabled={!file || busy} onClick={run}>{busy ? "Importing…" : "Import"}</button>
+            <button className="primary" disabled={!file || busy} onClick={run}>{busy ? (backupFirst ? "Backing up and importing…" : "Importing…") : "Import"}</button>
           </div>
         </>
       )}

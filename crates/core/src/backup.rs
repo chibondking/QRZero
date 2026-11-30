@@ -2,8 +2,12 @@
 //!
 //! Backups are made with `VACUUM INTO`, which gives a consistent, compact copy
 //! even while QRZero is writing to the log. They go in the `backups` folder of
-//! the data folder, named by local date and time:
-//! `qrzero-2026-10-08-153012-auto.db`.
+//! the data folder, or a folder the user chose ([`set_backup_dir`]), named by
+//! local date and time: `qrzero-2026-10-08-153012-auto.db`.
+//!
+//! The chosen folder is kept in `backup-folder.txt` in the data folder rather
+//! than in the log's settings: a restore needs it before the log is opened,
+//! and restoring an older log shouldn't move where backups go.
 //!
 //! A restore is staged rather than done in place, because much of what QRZero
 //! keeps in memory is built from the log: the file is checked and copied to
@@ -22,8 +26,10 @@ use crate::store::SCHEMA_VERSION;
 
 /// The log database file in the data folder.
 pub const DB_FILE: &str = "qrzero.db";
-/// The backups folder inside the data folder.
+/// The default backups folder inside the data folder.
 pub const BACKUP_DIR: &str = "backups";
+/// Holds the path of a backups folder the user chose, if any.
+const FOLDER_FILE: &str = "backup-folder.txt";
 const PENDING_DB: &str = "restore-pending.db";
 const PENDING_INFO: &str = "restore-pending.json";
 const STAGING_WAL: &str = "restore-wal-save.tmp";
@@ -41,6 +47,8 @@ pub enum Kind {
     Manual,
     /// The log as it was just before a restore replaced it.
     BeforeRestore,
+    /// The log as it was just before an ADIF import.
+    BeforeImport,
 }
 
 impl Kind {
@@ -49,6 +57,7 @@ impl Kind {
             Kind::Auto => "auto",
             Kind::Manual => "manual",
             Kind::BeforeRestore => "before-restore",
+            Kind::BeforeImport => "before-import",
         }
     }
 
@@ -58,6 +67,8 @@ impl Kind {
             Kind::Auto
         } else if stem.ends_with("-before-restore") {
             Kind::BeforeRestore
+        } else if stem.ends_with("-before-import") {
+            Kind::BeforeImport
         } else {
             Kind::Manual
         }
@@ -96,8 +107,99 @@ pub fn db_path(data_dir: &Path) -> PathBuf {
     data_dir.join(DB_FILE)
 }
 
-pub fn backup_dir(data_dir: &Path) -> PathBuf {
+/// The default backups folder, used unless the user chose another.
+pub fn default_backup_dir(data_dir: &Path) -> PathBuf {
     data_dir.join(BACKUP_DIR)
+}
+
+/// The backups folder: the one the user chose, or the default.
+pub fn backup_dir(data_dir: &Path) -> PathBuf {
+    custom_backup_dir(data_dir).unwrap_or_else(|| default_backup_dir(data_dir))
+}
+
+/// The folder the user chose, if they chose one.
+pub fn custom_backup_dir(data_dir: &Path) -> Option<PathBuf> {
+    let text = fs::read_to_string(data_dir.join(FOLDER_FILE)).ok()?;
+    let path = text.trim();
+    (!path.is_empty()).then(|| PathBuf::from(path))
+}
+
+/// Sets where backups go: `folder`, or the default when it is `None`.
+/// The folder must be an absolute path QRZero can write to, and not the data
+/// folder itself (the live log would then show up as a backup). With
+/// `move_existing`, the backups in the old folder are moved to the new one;
+/// a file whose name is already taken there is left where it was. Returns the
+/// number of backups moved.
+pub fn set_backup_dir(data_dir: &Path, folder: Option<&Path>, move_existing: bool) -> Result<usize> {
+    let old = backup_dir(data_dir);
+    let new = match folder {
+        Some(f) => {
+            if !f.is_absolute() {
+                return Err(Error::Invalid("give the backups folder as a full path, such as D:\\QRZero backups".into()));
+            }
+            fs::create_dir_all(f).map_err(|e| Error::Invalid(format!("can't use {}: {e}", f.display())))?;
+            if same_dir(f, data_dir) {
+                return Err(Error::Invalid("the backups folder can't be the folder the log itself is in".into()));
+            }
+            let probe = f.join(".qrzero-write-test.tmp");
+            fs::write(&probe, b"").map_err(|e| Error::Invalid(format!("can't write to {}: {e}", f.display())))?;
+            let _ = fs::remove_file(&probe);
+            f.to_path_buf()
+        }
+        None => default_backup_dir(data_dir),
+    };
+    let moved = if move_existing && !same_dir(&old, &new) { move_backups(&old, &new)? } else { 0 };
+    match folder {
+        Some(_) if !same_dir(&new, &default_backup_dir(data_dir)) => {
+            fs::write(data_dir.join(FOLDER_FILE), new.to_string_lossy().as_bytes())?
+        }
+        _ => remove_file_if_exists(&data_dir.join(FOLDER_FILE))?,
+    }
+    Ok(moved)
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
+/// Moves backup files (and any -wal beside them) from `from` to `to`.
+fn move_backups(from: &Path, to: &Path) -> Result<usize> {
+    let entries = match fs::read_dir(from) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e.into()),
+    };
+    fs::create_dir_all(to)?;
+    let mut moved = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !entry.file_type().is_ok_and(|t| t.is_file()) || !valid_name(&name) || to.join(&name).exists() {
+            continue;
+        }
+        move_file(&from.join(&name), &to.join(&name))?;
+        let wal = from.join(format!("{name}-wal"));
+        if wal.is_file() {
+            move_file(&wal, &to.join(format!("{name}-wal")))?;
+        }
+        moved += 1;
+    }
+    Ok(moved)
+}
+
+/// Renames, or copies then deletes when the folders are on different drives.
+fn move_file(from: &Path, to: &Path) -> Result<()> {
+    if fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    if let Err(e) = fs::copy(from, to) {
+        let _ = fs::remove_file(to);
+        return Err(e.into());
+    }
+    fs::remove_file(from)?;
+    Ok(())
 }
 
 /// Copies the live log into the backups folder. Safe while QRZero is running:
@@ -253,12 +355,16 @@ pub fn auto_due(data_dir: &Path, today: NaiveDate) -> Result<bool> {
         .any(|b| name_time(&b.name).is_some_and(|t| t.date() == today)))
 }
 
-/// Deletes all but the newest `keep` automatic backups. Manual ones are kept.
+/// Deletes all but the newest `keep` automatic backups, and all but the
+/// newest `keep` "before import" ones. Manual ones are kept.
 pub fn prune(data_dir: &Path, keep: usize) -> Result<usize> {
+    let all = list(data_dir)?;
     let mut removed = 0;
-    for b in list(data_dir)?.into_iter().filter(|b| b.kind == Kind::Auto).skip(keep) {
-        fs::remove_file(backup_dir(data_dir).join(&b.name))?;
-        removed += 1;
+    for kind in [Kind::Auto, Kind::BeforeImport] {
+        for b in all.iter().filter(|b| b.kind == kind).skip(keep) {
+            fs::remove_file(backup_dir(data_dir).join(&b.name))?;
+            removed += 1;
+        }
     }
     Ok(removed)
 }
@@ -457,6 +563,7 @@ mod tests {
         assert_eq!(Kind::of("qrzero-2026-10-08-153012-auto.db"), Kind::Auto);
         assert_eq!(Kind::of("qrzero-2026-10-08-153012-2-before-restore.db"), Kind::BeforeRestore);
         assert_eq!(Kind::of("mylog.db"), Kind::Manual);
+        assert_eq!(Kind::of("qrzero-2026-10-08-153012-before-import.db"), Kind::BeforeImport);
         assert!(name_time("qrzero-2026-10-08-153012-2-auto.db").is_some());
         assert!(name_time("mylog.db").is_none());
         assert!(!valid_name("../qrzero.db"));
@@ -485,5 +592,39 @@ mod tests {
         // Same second twice gets a different name.
         let b = create_at(dir.path(), Kind::Manual, day(1)).unwrap();
         assert_eq!(b.name, "qrzero-2026-10-01-080000-2-manual.db");
+
+        // "Before import" backups are pruned on their own count.
+        for d in 1..=3 {
+            create_at(dir.path(), Kind::BeforeImport, day(d)).unwrap();
+        }
+        assert_eq!(prune(dir.path(), 2).unwrap(), 1);
+        let imports = list(dir.path()).unwrap().into_iter().filter(|b| b.kind == Kind::BeforeImport).count();
+        assert_eq!(imports, 2);
+    }
+
+    #[test]
+    fn chosen_folder_moves_backups() {
+        let data = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        crate::Store::open(&db_path(data.path())).unwrap();
+        create(data.path(), Kind::Manual).unwrap();
+        assert_eq!(backup_dir(data.path()), default_backup_dir(data.path()));
+
+        // Not relative, and not the data folder itself.
+        assert!(set_backup_dir(data.path(), Some(Path::new("relative")), true).is_err());
+        assert!(set_backup_dir(data.path(), Some(data.path()), true).is_err());
+
+        let target = elsewhere.path().join("QRZero backups");
+        assert_eq!(set_backup_dir(data.path(), Some(&target), true).unwrap(), 1);
+        assert_eq!(custom_backup_dir(data.path()).as_deref(), Some(target.as_path()));
+        assert_eq!(list(data.path()).unwrap().len(), 1);
+        assert_eq!(fs::read_dir(default_backup_dir(data.path())).unwrap().count(), 0);
+        let b = create(data.path(), Kind::BeforeImport).unwrap();
+        assert!(target.join(&b.name).is_file());
+
+        // Back to the default, leaving the backups where they are.
+        assert_eq!(set_backup_dir(data.path(), None, false).unwrap(), 0);
+        assert!(custom_backup_dir(data.path()).is_none());
+        assert!(list(data.path()).unwrap().is_empty());
     }
 }

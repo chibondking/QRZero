@@ -132,10 +132,11 @@ Two other kinds of QSO are not covered by it:
 The **Backups** tab keeps copies of the log file, `qrzero.db`. A backup holds everything in the log: every log, QSO, location, piece of equipment and setting. Passwords are not in it; they stay in Windows Credential Manager.
 
 - **Back up the log when QRZero starts** makes an automatic backup the first time QRZero starts each day. It runs in the background, so starting isn't held up. It's on unless you turn it off.
-- **Keep the newest … automatic backups** (10 to start with) deletes older automatic backups. Manual and *before restore* backups stay until you delete them.
+- **Keep the newest … automatic backups** (10 to start with) deletes older automatic backups. The same number of *before import* backups is kept, and older ones are deleted too. Manual and *before restore* backups stay until you delete them.
+- **Back up the log before importing an ADIF file** decides whether **Back up the log first** starts ticked in the import dialog. It's on unless you turn it off; you can still change it for each import.
 - **Back up now** makes a manual backup straight away. It's safe while you're logging.
 - The list shows when each backup was made (your local time), its size and its type. **Download** saves a copy wherever you like, **Delete** removes it.
-- **Backups folder** shows where they are kept (`%APPDATA%\QRZero\backups`), with **Copy** to put the path on the clipboard. Copy that folder to another drive now and then.
+- **Backups folder** shows where they are kept. It starts as the `backups` folder next to the log (`%APPDATA%\QRZero\backups`). To keep them somewhere else, such as another drive or a synced folder, type the path or click **Browse…**, then **Use this folder**. With **Move the existing backups when the folder changes** ticked, the backups already made move there too; otherwise they stay where they were and drop off the list. **Use the default** goes back to the folder next to the log. **Copy** puts the path on the clipboard. If the folder can't be reached, for example a USB drive that isn't plugged in, backups fail until it is back. The choice belongs to this computer, so restoring a backup doesn't change it.
 
 ### Restoring
 

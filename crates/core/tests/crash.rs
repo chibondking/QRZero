@@ -39,9 +39,12 @@ fn child_logs_until_killed() {
         None => st.create_log("Crash").unwrap().id,
     };
     println!("ready");
-    for i in 0.. {
+    // Logs until the parent kills this process.
+    let mut i = 0;
+    loop {
         let id = st.insert_qso(log, None, &qso(i)).unwrap().id;
         println!("logged {i} {id}");
+        i += 1;
     }
 }
 

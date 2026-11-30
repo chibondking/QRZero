@@ -4,8 +4,9 @@
 use std::path::Path;
 
 /// The text of the message: what went wrong, where the log is, and how to get going again.
-pub fn message(error: &dyn std::fmt::Display, data_dir: &Path) -> String {
+pub fn message(error: &dyn std::fmt::Display, data_dir: &Path, backup_dir: &Path) -> String {
     let dir = data_dir.display();
+    let backups = backup_dir.display();
     format!(
         "QRZero could not open its log.\n\n{error}\n\n\
          The log is the file qrzero.db in:\n{dir}\n\n\
@@ -13,7 +14,7 @@ pub fn message(error: &dyn std::fmt::Display, data_dir: &Path) -> String {
          scans that folder is using the log, close it and start QRZero again. If the log is \
          damaged, close QRZero and rename qrzero.db (and qrzero.db-wal and qrzero.db-shm, if \
          present) to something else, then copy the newest file from the backups folder:\n\
-         {dir}/backups\n\
+         {backups}\n\
          to {dir} and name the copy qrzero.db. If the message says the log was made by a newer \
          QRZero, install the newest QRZero."
     )
@@ -75,7 +76,7 @@ mod tests {
 
     #[test]
     fn message_names_the_error_and_the_folder() {
-        let m = message(&"database is locked", Path::new("/data/QRZero"));
+        let m = message(&"database is locked", Path::new("/data/QRZero"), Path::new("/data/QRZero/backups"));
         assert!(m.contains("database is locked"));
         assert!(m.contains("/data/QRZero"));
         assert!(m.contains("backups"));
