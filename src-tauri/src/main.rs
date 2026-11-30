@@ -237,7 +237,7 @@ fn main() {
             // If the log can't be opened there is no window to show that in, so say it in a message box.
             let result = start_main_window(app, data_dir.clone());
             if let Err(e) = &result {
-                startup_error::show(&startup_error::message(e, &data_dir));
+                startup_error::show(&startup_error::message(e, &data_dir, &qrzero_server::backup_dir(&data_dir)));
                 std::process::exit(1);
             }
             result

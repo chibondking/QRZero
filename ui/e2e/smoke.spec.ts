@@ -76,8 +76,11 @@ test("first run, log, import, search, edit and export", async ({ page }) => {
   // Import an ADIF file into the default location.
   await fromMenu(page, "Import ADIF…");
   await page.getByTestId("import-file").setInputFiles({ name: "test.adi", mimeType: "text/plain", buffer: Buffer.from(ADIF) });
+  await expect(page.getByRole("checkbox", { name: "Back up the log first" })).toBeChecked();
+  await page.getByRole("dialog").screenshot({ path: "e2e-results/import-backup.png" });
   await page.getByRole("dialog").getByRole("button", { name: "Import" }).click();
   await expect(page.getByText("QSOs imported")).toContainText("2");
+  await expect(page.getByText(/The log was backed up first, as qrzero-.*-before-import\.db\./)).toBeVisible();
   await expect(page.getByText("1 duplicates skipped")).toBeVisible();
   await page.getByRole("button", { name: "Done" }).click();
   await expect(page.locator(".grid > .grid-tools")).toContainText("3 QSOs");
@@ -871,6 +874,18 @@ test("first run, log, import, search, edit and export", async ({ page }) => {
   await page.getByRole("button", { name: "Cancel restore" }).click();
   await expect(page.getByText("Restore cancelled.")).toBeVisible();
   await expect(page.getByText("Restart QRZero to finish restoring.")).toHaveCount(0);
+  // The import earlier made a "before import" backup.
+  await expect(page.locator("table.backups tbody tr", { hasText: "Before import" })).toHaveCount(1);
+  // Choose another backups folder, moving the backups there, then go back to the default.
+  const otherFolder = join(tmpdir(), `qrzero-e2e-backups-${Date.now()}`);
+  await page.getByLabel("Backups folder").fill(otherFolder);
+  await page.getByRole("button", { name: "Use this folder" }).click();
+  await expect(page.getByText(/^Backups now go to .*qrzero-e2e-backups-.*\. Moved \d+ backups? there\.$/)).toBeVisible();
+  await expect(page.locator("table.backups tbody tr", { hasText: "Manual" })).toHaveCount(1);
+  await page.getByRole("dialog").screenshot({ path: "e2e-results/backups-folder.png" });
+  await page.getByRole("button", { name: "Use the default" }).click();
+  await expect(page.getByText(/^Backups now go to .*backups\. Moved \d+ backups? there\.$/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Use the default" })).toHaveCount(0);
   await page.getByRole("button", { name: "Close", exact: true }).click();
 
   // CW club awards: 100 SKCC members make a Centurion; ten calls in a CWT hour make a CWops test point.

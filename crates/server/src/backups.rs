@@ -1,7 +1,7 @@
 //! Backups and restores of the log database (Settings, Backups).
 //!
 //! The file work lives in `qrzero_core::backup`; this is the API over it, the
-//! startup restore and the daily automatic backup.
+//! startup restore, the daily automatic backup and the backup before an import.
 
 use std::path::{Path as FsPath, PathBuf};
 
@@ -23,8 +23,15 @@ const DEFAULT_KEEP: usize = 10;
 pub(crate) struct BackupSettings {
     /// Back up when QRZero starts, at most once a day.
     auto: bool,
-    /// Automatic backups to keep.
+    /// Automatic backups to keep (and "before import" ones).
     keep: usize,
+    /// Whether the import dialog starts with "back up first" ticked.
+    #[serde(default = "yes")]
+    before_import: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// What happened to a restore at the last start.
@@ -38,7 +45,24 @@ pub(crate) fn load_settings(st: &Store) -> qrzero_core::Result<BackupSettings> {
     Ok(BackupSettings {
         auto: st.get_setting("backup.auto")?.as_deref() != Some("0"),
         keep: st.get_setting("backup.keep")?.and_then(|k| k.parse().ok()).unwrap_or(DEFAULT_KEEP).clamp(1, 999),
+        before_import: st.get_setting("backup.before_import")?.as_deref() != Some("0"),
     })
+}
+
+/// Backs up the log before an import, then prunes old "before import"
+/// backups. Returns the backup's name.
+pub(crate) async fn before_import(s: &Shared) -> Result<String, ApiError> {
+    let keep = db(s, |st| load_settings(st)).await?.keep;
+    let dir = s.data_dir.clone();
+    files(move || {
+        let b = backup::create(&dir, Kind::BeforeImport)?;
+        if let Err(e) = backup::prune(&dir, keep) {
+            tracing::warn!("pruning backups failed: {e}");
+        }
+        Ok(b.name)
+    })
+    .await
+    .map_err(|e| ApiError(e.0, format!("Nothing was imported: the backup before importing failed ({})", e.1)))
 }
 
 /// Swaps in a staged restore, then opens the log. A restored log that won't
@@ -97,6 +121,7 @@ pub(crate) fn routes() -> Router<Shared> {
     Router::new()
         .route("/backups", get(overview).post(create))
         .route("/backups/settings", axum::routing::put(put_settings))
+        .route("/backups/folder", axum::routing::put(put_folder))
         .route("/backups/files/{name}", get(download).delete(delete))
         .route("/backups/files/{name}/restore", post(restore_listed))
         .route(
@@ -109,6 +134,10 @@ pub(crate) fn routes() -> Router<Shared> {
 #[derive(Serialize)]
 struct Overview {
     folder: String,
+    /// The folder used when the user hasn't chosen one.
+    default_folder: String,
+    /// True when the user chose the folder.
+    custom_folder: bool,
     backups: Vec<Backup>,
     settings: BackupSettings,
     pending: Option<Pending>,
@@ -133,6 +162,8 @@ async fn overview(State(s): State<Shared>) -> ApiResult<Overview> {
     let (backups, pending) = files(move || Ok((backup::list(&dir)?, backup::pending(&dir)))).await?;
     Ok(Json(Overview {
         folder: backup::backup_dir(&s.data_dir).display().to_string(),
+        default_folder: backup::default_backup_dir(&s.data_dir).display().to_string(),
+        custom_folder: backup::custom_backup_dir(&s.data_dir).is_some(),
         backups,
         settings,
         pending,
@@ -144,12 +175,42 @@ async fn put_settings(State(s): State<Shared>, Json(b): Json<BackupSettings>) ->
     let keep = b.keep.clamp(1, 999);
     db(&s, move |st| {
         st.set_setting("backup.auto", if b.auto { "1" } else { "0" })?;
-        st.set_setting("backup.keep", &keep.to_string())
+        st.set_setting("backup.keep", &keep.to_string())?;
+        st.set_setting("backup.before_import", if b.before_import { "1" } else { "0" })
     })
     .await?;
     let dir = s.data_dir.clone();
     files(move || backup::prune(&dir, keep)).await?;
     overview(State(s)).await
+}
+
+#[derive(Deserialize)]
+struct FolderBody {
+    /// The folder to use; empty for the default.
+    #[serde(default)]
+    folder: String,
+    /// Move the backups already made to the new folder.
+    #[serde(default)]
+    move_existing: bool,
+}
+
+#[derive(Serialize)]
+struct FolderResult {
+    moved: usize,
+    #[serde(flatten)]
+    overview: Overview,
+}
+
+async fn put_folder(State(s): State<Shared>, Json(b): Json<FolderBody>) -> ApiResult<FolderResult> {
+    let dir = s.data_dir.clone();
+    let folder = b.folder.trim().to_string();
+    let moved = files(move || {
+        let chosen = (!folder.is_empty()).then(|| PathBuf::from(&folder));
+        backup::set_backup_dir(&dir, chosen.as_deref(), b.move_existing)
+    })
+    .await?;
+    let Json(overview) = overview(State(s)).await?;
+    Ok(Json(FolderResult { moved, overview }))
 }
 
 async fn create(State(s): State<Shared>) -> ApiResult<Backup> {

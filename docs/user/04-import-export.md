@@ -12,6 +12,7 @@ Choose **Import ADIF…** from the **☰** menu at the right of the top bar.
 | **Location details** | *Fill in* adds the location's `MY_…` fields only where the file has none. *Replace* overwrites the file's `MY_…` fields. *Don't change* links the QSOs without touching their fields. |
 | **Skip duplicates** | Skips a record when the log already has the same call on the same band and mode within one minute. Safe to leave on. |
 | **Add new station callsigns** | Adds any `STATION_CALLSIGN` the log doesn't know yet to your callsign list, which is handy if you have held more than one call. |
+| **Back up the log first** | Makes a *before import* backup of the whole log before anything is imported, so a wrong file can be undone by restoring it. If the backup fails, nothing is imported. It starts ticked or not according to **Settings → Backups**. |
 
 Every field in the file is kept, including fields other programs add for themselves. Records without a call, date or time can't be imported and are listed in the summary.
 

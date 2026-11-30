@@ -1,10 +1,11 @@
 // Settings, Backups: back up the log database, keep daily copies, restore.
 import { useEffect, useState } from "react";
-import { backups, type BackupKind, type BackupOverview } from "../backups";
+import { backups, type BackupKind, type BackupOverview, type BackupSettings } from "../backups";
 import { download } from "../util";
+import FolderBrowser from "./FolderBrowser";
 import "../backups.css";
 
-const KIND_NAMES: Record<BackupKind, string> = { auto: "Automatic", manual: "Manual", before_restore: "Before restore" };
+const KIND_NAMES: Record<BackupKind, string> = { auto: "Automatic", manual: "Manual", before_restore: "Before restore", before_import: "Before import" };
 
 const pad = (n: number) => String(n).padStart(2, "0");
 function localTime(ts: number): string {
@@ -20,6 +21,9 @@ function size(bytes: number): string {
 export default function BackupsTab() {
   const [o, setO] = useState<BackupOverview | null>(null);
   const [keep, setKeep] = useState("");
+  const [folder, setFolder] = useState("");
+  const [moveExisting, setMoveExisting] = useState(true);
+  const [browse, setBrowse] = useState(false);
   const [busy, setBusy] = useState("");
   const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null);
 
@@ -27,6 +31,7 @@ export default function BackupsTab() {
     const r = await backups.overview();
     setO(r);
     setKeep(String(r.settings.keep));
+    setFolder(r.folder);
   };
   useEffect(() => {
     load().catch((e) => setMsg({ text: e.message, ok: false }));
@@ -46,11 +51,17 @@ export default function BackupsTab() {
       setBusy("");
     }
   };
-  const saveSettings = (auto: boolean) =>
+  const saveSettings = (change: Partial<BackupSettings>) =>
     run("settings", async () => {
       const k = Math.min(999, Math.max(1, Math.round(Number(keep)) || o.settings.keep));
-      setO(await backups.saveSettings({ auto, keep: k }));
+      setO(await backups.saveSettings({ ...o.settings, keep: k, ...change }));
       return "Saved.";
+    });
+  const changeFolder = (dir: string) =>
+    run("folder", async () => {
+      const r = await backups.setFolder(dir, moveExisting);
+      const moved = r.moved ? ` Moved ${r.moved} ${r.moved === 1 ? "backup" : "backups"} there.` : "";
+      return `Backups now go to ${r.folder}.${moved}`;
     });
 
 
@@ -80,15 +91,22 @@ export default function BackupsTab() {
       <fieldset>
         <legend>Automatic backups</legend>
         <label className="check">
-          <input type="checkbox" checked={o.settings.auto} disabled={!!busy} onChange={(e) => saveSettings(e.target.checked)} /> Back up the log when QRZero starts (once a day)
+          <input type="checkbox" checked={o.settings.auto} disabled={!!busy} onChange={(e) => saveSettings({ auto: e.target.checked })} /> Back up the log when QRZero starts (once a day)
         </label>
         <div className="check">
           <label htmlFor="backup-keep">Keep the newest</label>
           <input id="backup-keep" className="keep" value={keep} inputMode="numeric" onChange={(e) => setKeep(e.target.value.replace(/\D/g, ""))} />
           <label htmlFor="backup-keep">automatic backups</label>
-          <button className="tiny" disabled={!!busy || keep === String(o.settings.keep)} onClick={() => saveSettings(o.settings.auto)}>Save</button>
+          <button className="tiny" disabled={!!busy || keep === String(o.settings.keep)} onClick={() => saveSettings({})}>Save</button>
         </div>
-        <p className="small muted">Older automatic backups are deleted. Manual and "before restore" backups are kept until you delete them.</p>
+        <label className="check">
+          <input type="checkbox" checked={o.settings.before_import} disabled={!!busy} onChange={(e) => saveSettings({ before_import: e.target.checked })} /> Back up the log before importing an ADIF file
+        </label>
+        <p className="small muted">
+          The import dialog starts with this choice and you can change it there for each import. Older automatic backups are
+          deleted, and so are older "before import" ones (the same number of each is kept). Manual and "before restore"
+          backups are kept until you delete them.
+        </p>
       </fieldset>
 
       <div className="row">
@@ -155,17 +173,33 @@ export default function BackupsTab() {
         </table>
       )}
 
-      <div className="f folder">
-        <span>Backups folder</span>
+      <fieldset className="folder">
+        <legend>Backups folder</legend>
         <span className="folder-row">
-          <input readOnly value={o.folder} onFocus={(e) => e.target.select()} aria-label="Backups folder" />
+          <input value={folder} onChange={(e) => setFolder(e.target.value)} aria-label="Backups folder" spellCheck={false} />
+          <button disabled={!!busy} onClick={() => setBrowse(true)}>Browse…</button>
           <button
             onClick={() => navigator.clipboard.writeText(o.folder).then(() => setMsg({ text: "Folder path copied.", ok: true }), () => setMsg({ text: "Couldn't copy; select the path and press Ctrl+C.", ok: false }))}
           >
             Copy
           </button>
         </span>
-      </div>
+        <label className="check">
+          <input type="checkbox" checked={moveExisting} onChange={(e) => setMoveExisting(e.target.checked)} /> Move the existing backups when the folder changes
+        </label>
+        <div className="row">
+          <button disabled={!!busy || !folder.trim() || folder.trim() === o.folder} onClick={() => changeFolder(folder.trim())}>
+            {busy === "folder" ? "Changing…" : "Use this folder"}
+          </button>
+          {o.custom_folder && <button disabled={!!busy} onClick={() => changeFolder("")}>Use the default</button>}
+        </div>
+        <p className="small muted">
+          {o.custom_folder ? <>The default is <span className="mono">{o.default_folder}</span>. </> : null}
+          A folder on another drive (or a synced folder) keeps your backups safe if this disk fails. If the folder can't be
+          reached, for example a USB drive that isn't plugged in, backups fail until it is back.
+        </p>
+      </fieldset>
+      {browse && <FolderBrowser start={folder} onClose={() => setBrowse(false)} onPick={(d) => { setFolder(d); setBrowse(false); }} />}
     </div>
   );
 }

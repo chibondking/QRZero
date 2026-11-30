@@ -158,6 +158,11 @@ fn cached_count<T: Send + Sync + 'static>(cache: &AwardCache, st: &Store, key: S
 type Shared = Arc<AppState>;
 
 /// Default data folder: %APPDATA%\QRZero on Windows, the platform equivalent elsewhere.
+/// Where backups of the log in `data_dir` are kept (the default or the user's choice).
+pub fn backup_dir(data_dir: &std::path::Path) -> PathBuf {
+    qrzero_core::backup::backup_dir(data_dir)
+}
+
 pub fn default_data_dir() -> PathBuf {
     dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("QRZero")
 }
@@ -1597,6 +1602,9 @@ struct ImportQuery {
     skip_duplicates: bool,
     #[serde(default)]
     add_station_callsigns: bool,
+    /// Back up the log first; nothing is imported if that fails.
+    #[serde(default)]
+    backup: bool,
 }
 
 async fn import(State(s): State<Shared>, Path(id): Path<i64>, Query(q): Query<ImportQuery>, body: Bytes) -> ApiResult<ImportReport> {
@@ -1610,8 +1618,12 @@ async fn import(State(s): State<Shared>, Path(id): Path<i64>, Query(q): Query<Im
     let file = tokio::task::spawn_blocking(move || qrzero_core::adif::parse(&body))
         .await
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let report = db(&s, move |st| st.import_parsed(id, &file, &opts)).await?;
+    let backup = if q.backup { Some(backups::before_import(&s).await?) } else { None };
+    let mut report = db(&s, move |st| st.import_parsed(id, &file, &opts)).await?;
     s.hub.rebuild_worked();
+    if let Some(name) = backup {
+        report.messages.insert(0, format!("The log was backed up first, as {name}."));
+    }
     Ok(Json(report))
 }
 
