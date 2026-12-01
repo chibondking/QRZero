@@ -895,6 +895,15 @@ test("first run, log, import, search, edit and export", async ({ page }) => {
   // The import earlier made a "before import" backup.
   await expect(page.locator("table.backups tbody tr", { hasText: "Before import" })).toHaveCount(1);
   // Choose another backups folder, moving the backups there, then go back to the default.
+  // The chooser opened from Settings keeps its own layout: path box on top, panes below.
+  await page.getByRole("button", { name: "Browse…" }).click();
+  const backupsChooser = page.getByRole("dialog", { name: "Choose a folder" });
+  const pathBox = (await backupsChooser.getByLabel("Folder path").boundingBox())!;
+  const listBox = (await backupsChooser.getByRole("listbox", { name: "Folders" }).boundingBox())!;
+  expect(pathBox.height).toBeLessThan(40);
+  expect(listBox.y).toBeGreaterThan(pathBox.y + pathBox.height);
+  await backupsChooser.screenshot({ path: "e2e-results/folder-chooser-settings.png" });
+  await backupsChooser.getByRole("button", { name: "Cancel" }).click();
   const otherFolder = join(tmpdir(), `qrzero-e2e-backups-${Date.now()}`);
   await page.getByLabel("Backups folder").fill(otherFolder);
   await page.getByRole("button", { name: "Use this folder" }).click();
