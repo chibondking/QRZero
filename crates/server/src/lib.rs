@@ -1746,18 +1746,19 @@ struct Place {
 /// Whether a folder should stay out of the chooser: dot folders, and on Windows the hidden and
 /// system ones (`$Recycle.Bin`, `System Volume Information`, `ProgramData`, ...).
 fn hidden_dir(entry: &std::fs::DirEntry) -> bool {
-    if entry.file_name().to_string_lossy().starts_with('.') {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const HIDDEN: u32 = 0x2;
-        const SYSTEM: u32 = 0x4;
-        if let Ok(m) = entry.metadata() {
-            return m.file_attributes() & (HIDDEN | SYSTEM) != 0;
-        }
-    }
+    entry.file_name().to_string_lossy().starts_with('.') || hidden_attribute(entry)
+}
+
+#[cfg(windows)]
+fn hidden_attribute(entry: &std::fs::DirEntry) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const HIDDEN: u32 = 0x2;
+    const SYSTEM: u32 = 0x4;
+    entry.metadata().is_ok_and(|m| m.file_attributes() & (HIDDEN | SYSTEM) != 0)
+}
+
+#[cfg(not(windows))]
+fn hidden_attribute(_entry: &std::fs::DirEntry) -> bool {
     false
 }
 
